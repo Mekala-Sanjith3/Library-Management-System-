@@ -30,6 +30,7 @@
         <module>api-gateway</module>
         <module>auth-service</module>
         <module>book-service</module>
+        <module>borrow-service</module>
     </modules>
 
     <dependencyManagement>
