@@ -19,7 +19,7 @@ RUN mvn -B -pl ${SERVICE_NAME} package -DskipTests
 
 FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
-RUN apk add --no-cache curl
 ARG SERVICE_NAME
 COPY --from=builder /workspace/${SERVICE_NAME}/target/*.jar /app/app.jar
+ENV JAVA_TOOL_OPTIONS="-Xms48m -Xmx144m -XX:+UseSerialGC -Xss256k"
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]
