@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { fineApi } from '../api/endpoints';
 import { extractApiError } from '../api/http';
-import { useAuth } from '../context/AuthContext';
 import PaginationBar from '../components/PaginationBar';
 import { EmptyState, ErrorAlert, LoadingSpinner, SuccessAlert } from '../components/StateBlocks';
 import StatusBadge from '../components/StatusBadge';
+import { useAuth } from '../context/AuthContext';
+import { useLiveSync } from '../context/LiveSyncContext';
+import { useToast } from '../context/ToastContext';
 
 export default function FinesPage() {
   const { user } = useAuth();
+  const { syncVersion, triggerRefresh } = useLiveSync();
+  const { pushToast } = useToast();
+
   const isStaff = user?.role === 'LIBRARIAN' || user?.role === 'ADMIN';
   const [finesPage, setFinesPage] = useState(null);
   const [unpaidTotal, setUnpaidTotal] = useState(null);
@@ -18,9 +23,8 @@ export default function FinesPage() {
   const [notice, setNotice] = useState('');
   const [payingId, setPayingId] = useState(null);
 
-  const loadFines = useCallback(async (targetPage = page) => {
-    setLoading(true);
-    setError('');
+  const loadFines = useCallback(async (targetPage = page, showSpinner = false) => {
+    if (showSpinner) setLoading(true);
     try {
       if (isStaff) {
         const data = await fineApi.listFines({
@@ -38,6 +42,7 @@ export default function FinesPage() {
         setFinesPage(data);
         setUnpaidTotal(summary.unpaidTotal);
       }
+      setError('');
     } catch (err) {
       setError(extractApiError(err, 'Failed to load fines.'));
     } finally {
@@ -46,8 +51,12 @@ export default function FinesPage() {
   }, [isStaff, statusFilter, page]);
 
   useEffect(() => {
-    loadFines(page);
+    loadFines(page, true);
   }, [page, loadFines]);
+
+  useEffect(() => {
+    if (syncVersion > 0) loadFines(page, false);
+  }, [syncVersion, page, loadFines]);
 
   const handlePay = async (fineId) => {
     setPayingId(fineId);
@@ -55,8 +64,11 @@ export default function FinesPage() {
     setNotice('');
     try {
       const paid = await fineApi.payFine(fineId);
-      setNotice(`Fine #${fineId} marked PAID (Ref: ${paid.paymentReference}).`);
-      loadFines(page);
+      const msg = `Fine #${fineId} marked PAID (Ref: ${paid.paymentReference}).`;
+      setNotice(msg);
+      pushToast('Payment Recorded', msg, 'success');
+      triggerRefresh('fine-paid');
+      loadFines(page, false);
     } catch (err) {
       setError(extractApiError(err, 'Failed to mark fine as paid.'));
     } finally {
@@ -64,33 +76,45 @@ export default function FinesPage() {
     }
   };
 
-  if (loading) return <LoadingSpinner label="Loading fines..." />;
+  if (loading && !finesPage) return <LoadingSpinner label="Loading fines..." />;
 
   return (
     <div>
       <div className="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
-        <h1 className="h3 mb-0">{isStaff ? 'All Fines' : 'My Fines'}</h1>
+        <div>
+          <h1 className="h3 fw-bold mb-1">{isStaff ? 'Fines & Collections' : 'My Fines'}</h1>
+          <p className="text-muted small mb-0">Calculated at Rs 5.00 per overdue day. Borrowing blocks above Rs 100.00.</p>
+        </div>
         {isStaff && (
-          <select
-            aria-label="Filter fines by status"
-            className="form-select w-auto"
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value);
-              setPage(0);
-            }}
-          >
-            <option value="">All Statuses</option>
-            <option value="UNPAID">UNPAID</option>
-            <option value="PAID">PAID</option>
-          </select>
+          <div className="d-flex gap-1">
+            {['', 'UNPAID', 'PAID'].map((st) => (
+              <button
+                key={st || 'ALL'}
+                type="button"
+                className={`btn btn-sm lms-pill-btn ${statusFilter === st ? 'btn-primary' : 'btn-outline-secondary'}`}
+                onClick={() => { setStatusFilter(st); setPage(0); }}
+              >
+                {st || 'All'}
+              </button>
+            ))}
+          </div>
         )}
       </div>
 
       {!isStaff && unpaidTotal !== null && (
-        <div className={`alert ${Number(unpaidTotal) > 100 ? 'alert-danger' : 'alert-info'}`}>
-          Total Unpaid Fines: <strong>Rs {Number(unpaidTotal).toFixed(2)}</strong>
-          {Number(unpaidTotal) > 100 && ' — Borrowing is blocked until unpaid fines are Rs 100 or less.'}
+        <div className={`lms-card p-3 mb-3 border-start border-4 ${Number(unpaidTotal) > 100 ? 'border-danger' : 'border-primary'}`}>
+          <div className="d-flex justify-content-between align-items-center mb-2">
+            <span className="fw-semibold">Unpaid Balance vs Rs 100 Borrowing Limit</span>
+            <strong className={Number(unpaidTotal) > 100 ? 'text-danger' : ''}>
+              Rs {Number(unpaidTotal).toFixed(2)} / Rs 100.00
+            </strong>
+          </div>
+          <div className="progress" style={{ height: 8 }}>
+            <div
+              className={`progress-bar ${Number(unpaidTotal) > 100 ? 'bg-danger' : 'bg-success'}`}
+              style={{ width: `${Math.min(100, Number(unpaidTotal))}%` }}
+            />
+          </div>
         </div>
       )}
 
@@ -100,10 +124,10 @@ export default function FinesPage() {
       {!finesPage || finesPage.content.length === 0 ? (
         <EmptyState title="No fines recorded" description="Return books on time to keep your account clear." />
       ) : (
-        <div className="card shadow-sm border-0">
+        <div className="lms-card p-3">
           <div className="table-responsive table-wrapper" tabIndex={0} role="region" aria-label="Fines table">
             <table className="table table-hover align-middle mb-0">
-              <thead className="table-light">
+              <thead>
                 <tr>
                   <th>ID</th>
                   <th>Loan</th>
@@ -112,7 +136,7 @@ export default function FinesPage() {
                   <th>Days Late</th>
                   <th>Amount</th>
                   <th>Status</th>
-                  <th>Ref</th>
+                  <th>Payment Ref</th>
                   {user?.role === 'LIBRARIAN' && <th>Action</th>}
                 </tr>
               </thead>
@@ -122,11 +146,11 @@ export default function FinesPage() {
                     <td>#{f.id}</td>
                     <td>#{f.loanId}</td>
                     {isStaff && <td>{f.memberEmail}</td>}
-                    <td>{f.bookTitle}</td>
+                    <td className="fw-medium">{f.bookTitle}</td>
                     <td>{f.overdueDays}</td>
-                    <td className="fw-semibold">Rs {Number(f.amount).toFixed(2)}</td>
+                    <td className="fw-bold">Rs {Number(f.amount).toFixed(2)}</td>
                     <td><StatusBadge status={f.status} /></td>
-                    <td>{f.paymentReference || '-'}</td>
+                    <td><code>{f.paymentReference || '-'}</code></td>
                     {user?.role === 'LIBRARIAN' && (
                       <td>
                         {f.status === 'UNPAID' ? (
@@ -148,14 +172,12 @@ export default function FinesPage() {
               </tbody>
             </table>
           </div>
-          <div className="p-3 pt-0">
-            <PaginationBar
-              page={finesPage.page}
-              totalPages={finesPage.totalPages}
-              totalElements={finesPage.totalElements}
-              onPageChange={setPage}
-            />
-          </div>
+          <PaginationBar
+            page={finesPage.page}
+            totalPages={finesPage.totalPages}
+            totalElements={finesPage.totalElements}
+            onPageChange={setPage}
+          />
         </div>
       )}
     </div>

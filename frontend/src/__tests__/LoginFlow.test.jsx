@@ -78,12 +78,27 @@ describe('Login flow', () => {
     notificationApi.getMyNotifications.mockResolvedValueOnce({ content: [], totalElements: 0 });
 
     await user.type(screen.getByLabelText(/email address/i), 'alice@library.com');
-    await user.type(screen.getByLabelText(/password/i), 'Member@123');
+    await user.type(screen.getByLabelText(/^password$/i), 'Member@123');
     await user.click(screen.getByRole('button', { name: /sign in/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/welcome, alice johnson/i)).toBeInTheDocument();
     });
     expect(authApi.login).toHaveBeenCalledWith({ email: 'alice@library.com', password: 'Member@123' });
+  });
+
+  it('quick-fill demo button populates email and password', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <AuthProvider>
+          <AppRoutes />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    await user.click(screen.getByRole('button', { name: /librarian/i }));
+    expect(screen.getByLabelText(/email address/i)).toHaveValue('librarian@library.com');
+    expect(screen.getByLabelText(/^password$/i)).toHaveValue('Librarian@123');
   });
 });

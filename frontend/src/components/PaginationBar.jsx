@@ -4,7 +4,7 @@ export default function PaginationBar({ page, totalPages, totalElements, onPageC
   return (
     <nav aria-label="Page navigation" className="d-flex flex-wrap justify-content-between align-items-center mt-3 gap-2">
       <small className="text-muted">
-        Page {page + 1} of {totalPages} ({totalElements} total)
+        Page <strong>{page + 1}</strong> of <strong>{totalPages}</strong> ({totalElements} total)
       </small>
       <ul className="pagination pagination-sm mb-0">
         <li className={`page-item ${page === 0 ? 'disabled' : ''}`}>

@@ -4,8 +4,14 @@ import { extractApiError } from '../api/http';
 import PaginationBar from '../components/PaginationBar';
 import { EmptyState, ErrorAlert, LoadingSpinner, SuccessAlert } from '../components/StateBlocks';
 import StatusBadge from '../components/StatusBadge';
+import { useLiveSync } from '../context/LiveSyncContext';
+import { useToast } from '../context/ToastContext';
+import { getDueCountdown } from '../utils/timeUtils';
 
 export default function MyLoansPage() {
+  const { syncVersion, triggerRefresh } = useLiveSync();
+  const { pushToast } = useToast();
+
   const [loansPage, setLoansPage] = useState(null);
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -13,12 +19,12 @@ export default function MyLoansPage() {
   const [notice, setNotice] = useState('');
   const [renewingId, setRenewingId] = useState(null);
 
-  const loadLoans = useCallback(async (targetPage = page) => {
-    setLoading(true);
-    setError('');
+  const loadLoans = useCallback(async (targetPage = page, showSpinner = false) => {
+    if (showSpinner) setLoading(true);
     try {
       const data = await loanApi.getMyLoans({ page: targetPage, size: 10, sort: 'id,desc' });
       setLoansPage(data);
+      setError('');
     } catch (err) {
       setError(extractApiError(err, 'Failed to load loans.'));
     } finally {
@@ -27,8 +33,12 @@ export default function MyLoansPage() {
   }, [page]);
 
   useEffect(() => {
-    loadLoans(page);
+    loadLoans(page, true);
   }, [page, loadLoans]);
+
+  useEffect(() => {
+    if (syncVersion > 0) loadLoans(page, false);
+  }, [syncVersion, page, loadLoans]);
 
   const handleRenew = async (loanId) => {
     setRenewingId(loanId);
@@ -36,8 +46,11 @@ export default function MyLoansPage() {
     setNotice('');
     try {
       const updated = await loanApi.renewLoan(loanId);
-      setNotice(`Loan renewed! New due date: ${updated.dueDate}.`);
-      loadLoans(page);
+      const msg = `Loan renewed! New due date: ${updated.dueDate}.`;
+      setNotice(msg);
+      pushToast('Loan Renewed', msg, 'success');
+      triggerRefresh('loan-renewed');
+      loadLoans(page, false);
     } catch (err) {
       setError(extractApiError(err, 'Could not renew loan.'));
     } finally {
@@ -45,24 +58,28 @@ export default function MyLoansPage() {
     }
   };
 
-  if (loading) return <LoadingSpinner label="Loading your loans..." />;
+  if (loading && !loansPage) return <LoadingSpinner label="Loading your loans..." />;
 
   return (
     <div>
-      <h1 className="h3 mb-3">My Loans</h1>
+      <div className="mb-3">
+        <h1 className="h3 fw-bold mb-1">My Loans</h1>
+        <p className="text-muted small mb-0">Live due-date countdowns and one-click renewals (+14 days).</p>
+      </div>
+
       <ErrorAlert message={error} onDismiss={() => setError('')} />
       <SuccessAlert message={notice} onDismiss={() => setNotice('')} />
 
       {!loansPage || loansPage.content.length === 0 ? (
         <EmptyState
           title="No loans yet"
-          description="Visit the library desk with a book from the catalogue to borrow it."
+          description="Ask a librarian at the desk to issue any available book from the catalogue."
         />
       ) : (
-        <div className="card shadow-sm border-0">
+        <div className="lms-card p-3">
           <div className="table-responsive table-wrapper" tabIndex={0} role="region" aria-label="My loans table">
             <table className="table table-hover align-middle mb-0">
-              <thead className="table-light">
+              <thead>
                 <tr>
                   <th>ID</th>
                   <th>Book</th>
@@ -75,45 +92,48 @@ export default function MyLoansPage() {
                 </tr>
               </thead>
               <tbody>
-                {loansPage.content.map((loan) => (
-                  <tr key={loan.id}>
-                    <td>#{loan.id}</td>
-                    <td className="fw-medium">{loan.bookTitle}</td>
-                    <td>{loan.issuedAt}</td>
-                    <td>
-                      {loan.dueDate}
-                      {loan.overdue && <span className="badge bg-danger ms-2">OVERDUE</span>}
-                    </td>
-                    <td>{loan.returnedAt || '-'}</td>
-                    <td>{loan.renewCount} / 1</td>
-                    <td><StatusBadge status={loan.status} /></td>
-                    <td>
-                      {loan.status === 'ACTIVE' && loan.renewCount < 1 && !loan.overdue ? (
-                        <button
-                          type="button"
-                          className="btn btn-outline-primary btn-sm"
-                          disabled={renewingId === loan.id}
-                          onClick={() => handleRenew(loan.id)}
-                        >
-                          {renewingId === loan.id ? 'Renewing...' : 'Renew (+14d)'}
-                        </button>
-                      ) : (
-                        <span className="text-muted small">-</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {loansPage.content.map((loan) => {
+                  const cd = getDueCountdown(loan.dueDate, loan.status);
+                  return (
+                    <tr key={loan.id}>
+                      <td>#{loan.id}</td>
+                      <td className="fw-semibold">{loan.bookTitle}</td>
+                      <td>{loan.issuedAt}</td>
+                      <td>
+                        <div>{loan.dueDate}</div>
+                        {cd && <span className={`badge bg-${cd.tone}`}>{cd.label}</span>}
+                      </td>
+                      <td>{loan.returnedAt || '-'}</td>
+                      <td>{loan.renewCount} / 1</td>
+                      <td><StatusBadge status={loan.status} /></td>
+                      <td>
+                        {loan.status === 'ACTIVE' && loan.renewCount < 1 && !loan.overdue ? (
+                          <button
+                            type="button"
+                            className="btn btn-outline-primary btn-sm"
+                            disabled={renewingId === loan.id}
+                            onClick={() => handleRenew(loan.id)}
+                          >
+                            {renewingId === loan.id ? 'Renewing...' : 'Renew (+14d)'}
+                          </button>
+                        ) : (
+                          <span className="text-muted small">
+                            {loan.status !== 'ACTIVE' ? '-' : loan.overdue ? 'Overdue' : 'Max renewed'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
-          <div className="p-3 pt-0">
-            <PaginationBar
-              page={loansPage.page}
-              totalPages={loansPage.totalPages}
-              totalElements={loansPage.totalElements}
-              onPageChange={setPage}
-            />
-          </div>
+          <PaginationBar
+            page={loansPage.page}
+            totalPages={loansPage.totalPages}
+            totalElements={loansPage.totalElements}
+            onPageChange={setPage}
+          />
         </div>
       )}
     </div>

@@ -1,18 +1,26 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { bookApi, loanApi, userApi } from '../api/endpoints';
 import { extractApiError } from '../api/http';
 import PaginationBar from '../components/PaginationBar';
 import { EmptyState, ErrorAlert, LoadingSpinner, SuccessAlert } from '../components/StateBlocks';
 import StatusBadge from '../components/StatusBadge';
+import { useLiveSync } from '../context/LiveSyncContext';
+import { useToast } from '../context/ToastContext';
+import { getDueCountdown } from '../utils/timeUtils';
 
 export default function IssueReturnPage() {
   const [searchParams] = useSearchParams();
+  const { syncVersion, triggerRefresh } = useLiveSync();
+  const { pushToast } = useToast();
+
   const [members, setMembers] = useState([]);
   const [books, setBooks] = useState([]);
   const [loansPage, setLoansPage] = useState(null);
   const [memberId, setMemberId] = useState('');
   const [bookId, setBookId] = useState(searchParams.get('bookId') || '');
+  const [memberSearch, setMemberSearch] = useState('');
+  const [bookSearch, setBookSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ACTIVE');
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -30,8 +38,8 @@ export default function IssueReturnPage() {
     setBooks(bData.content || []);
   }, []);
 
-  const loadLoans = useCallback(async (targetPage = page) => {
-    setLoading(true);
+  const loadLoans = useCallback(async (targetPage = page, showSpinner = false) => {
+    if (showSpinner) setLoading(true);
     try {
       const data = await loanApi.listLoans({
         status: statusFilter || undefined,
@@ -40,6 +48,7 @@ export default function IssueReturnPage() {
         sort: 'id,desc'
       });
       setLoansPage(data);
+      setError('');
     } catch (err) {
       setError(extractApiError(err, 'Failed to load loans.'));
     } finally {
@@ -52,8 +61,31 @@ export default function IssueReturnPage() {
   }, [loadDropdowns]);
 
   useEffect(() => {
-    loadLoans(page);
+    loadLoans(page, true);
   }, [page, loadLoans]);
+
+  useEffect(() => {
+    if (syncVersion > 0) {
+      loadLoans(page, false);
+      loadDropdowns().catch(() => {});
+    }
+  }, [syncVersion, page, loadLoans, loadDropdowns]);
+
+  const filteredMembers = useMemo(() => {
+    const q = memberSearch.trim().toLowerCase();
+    if (!q) return members;
+    return members.filter((m) =>
+      m.name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q)
+    );
+  }, [members, memberSearch]);
+
+  const filteredBooks = useMemo(() => {
+    const q = bookSearch.trim().toLowerCase();
+    if (!q) return books;
+    return books.filter((b) => b.title.toLowerCase().includes(q));
+  }, [books, bookSearch]);
+
+  const selectedBook = books.find((b) => String(b.id) === String(bookId));
 
   const handleIssue = async (e) => {
     e.preventDefault();
@@ -66,8 +98,11 @@ export default function IssueReturnPage() {
     setNotice('');
     try {
       const loan = await loanApi.issueLoan({ memberId: Number(memberId), bookId: Number(bookId) });
-      setNotice(`Issued "${loan.bookTitle}" to ${loan.memberName} (Loan #${loan.id}, Status: ${loan.status}).`);
-      await Promise.all([loadLoans(0), loadDropdowns()]);
+      const msg = `Issued "${loan.bookTitle}" to ${loan.memberName} (Loan #${loan.id}, Status: ${loan.status}).`;
+      setNotice(msg);
+      pushToast('Book Issued', msg, 'success');
+      triggerRefresh('loan-issued');
+      await Promise.all([loadLoans(0, false), loadDropdowns()]);
       setPage(0);
     } catch (err) {
       setError(extractApiError(err, 'Failed to issue loan.'));
@@ -82,8 +117,11 @@ export default function IssueReturnPage() {
     setNotice('');
     try {
       const updated = await loanApi.returnLoan(loanId);
-      setNotice(`Loan #${loanId} returned (${updated.bookTitle}).`);
-      await Promise.all([loadLoans(page), loadDropdowns()]);
+      const msg = `Loan #${loanId} returned (${updated.bookTitle}).`;
+      setNotice(msg);
+      pushToast('Book Returned', msg, 'success');
+      triggerRefresh('loan-returned');
+      await Promise.all([loadLoans(page, false), loadDropdowns()]);
     } catch (err) {
       setError(extractApiError(err, 'Failed to return book.'));
     } finally {
@@ -97,8 +135,11 @@ export default function IssueReturnPage() {
     setNotice('');
     try {
       const updated = await loanApi.simulateOverdue(loanId, 4);
-      setNotice(`Loan #${loanId} due date shifted back 4 days (${updated.dueDate}) for overdue testing.`);
-      loadLoans(page);
+      const msg = `Loan #${loanId} due date shifted back 4 days (${updated.dueDate}) for overdue testing.`;
+      setNotice(msg);
+      pushToast('Overdue Simulated', msg, 'warning');
+      triggerRefresh('loan-overdue');
+      await loadLoans(page, false);
     } catch (err) {
       setError(extractApiError(err, 'Failed to simulate overdue.'));
     } finally {
@@ -108,139 +149,180 @@ export default function IssueReturnPage() {
 
   return (
     <div>
-      <h1 className="h3 mb-3">Issue &amp; Return Desk</h1>
+      <div className="mb-3">
+        <h1 className="h3 fw-bold mb-1">Issue &amp; Return Desk</h1>
+        <p className="text-muted small mb-0">Live circulation workstation with member lock &amp; atomic stock holds.</p>
+      </div>
+
       <ErrorAlert message={error} onDismiss={() => setError('')} />
       <SuccessAlert message={notice} onDismiss={() => setNotice('')} />
 
-      <div className="card shadow-sm border-0 mb-4">
-        <div className="card-body">
-          <h2 className="h5 mb-3">Issue a Book</h2>
-          <form onSubmit={handleIssue} className="row g-2 align-items-end">
-            <div className="col-md-5">
-              <label htmlFor="issue-member" className="form-label small">Member</label>
-              <select
-                id="issue-member"
-                className="form-select"
-                value={memberId}
-                onChange={(e) => setMemberId(e.target.value)}
-                required
-              >
-                <option value="">Select active member...</option>
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>{m.name} ({m.email})</option>
-                ))}
-              </select>
-            </div>
-            <div className="col-md-5">
-              <label htmlFor="issue-book" className="form-label small">Book</label>
-              <select
-                id="issue-book"
-                className="form-select"
-                value={bookId}
-                onChange={(e) => setBookId(e.target.value)}
-                required
-              >
-                <option value="">Select book...</option>
-                {books.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.title} ({b.availableCopies}/{b.totalCopies} avail)
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="col-md-2">
-              <button type="submit" className="btn btn-success w-100" disabled={issuing}>
+      <div className="row g-4">
+        <div className="col-lg-4">
+          <div className="lms-card p-3 p-md-4">
+            <h2 className="h5 fw-bold mb-3">Issue a Book</h2>
+            <form onSubmit={handleIssue}>
+              <div className="mb-2">
+                <input
+                  type="search"
+                  aria-label="Filter patron options"
+                  className="form-control form-control-sm mb-1"
+                  placeholder="Quick filter member..."
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                />
+                <label htmlFor="issue-member" className="form-label small fw-medium">Member</label>
+                <select
+                  id="issue-member"
+                  className="form-select"
+                  value={memberId}
+                  onChange={(e) => setMemberId(e.target.value)}
+                  required
+                >
+                  <option value="">Select active member...</option>
+                  {filteredMembers.map((m) => (
+                    <option key={m.id} value={m.id}>{m.name} ({m.email})</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="mb-3 mt-3">
+                <input
+                  type="search"
+                  aria-label="Filter title options"
+                  className="form-control form-control-sm mb-1"
+                  placeholder="Quick filter book..."
+                  value={bookSearch}
+                  onChange={(e) => setBookSearch(e.target.value)}
+                />
+                <label htmlFor="issue-book" className="form-label small fw-medium">Book</label>
+                <select
+                  id="issue-book"
+                  className="form-select"
+                  value={bookId}
+                  onChange={(e) => setBookId(e.target.value)}
+                  required
+                >
+                  <option value="">Select book...</option>
+                  {filteredBooks.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.title} ({b.availableCopies}/{b.totalCopies} avail)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {selectedBook && (
+                <div className="p-2 rounded-3 bg-body-tertiary border small mb-3">
+                  <div className="fw-semibold">{selectedBook.title}</div>
+                  <div className={selectedBook.availableCopies > 0 ? 'text-success' : 'text-warning'}>
+                    {selectedBook.availableCopies > 0
+                      ? `${selectedBook.availableCopies} copies ready to hold`
+                      : '0 copies in general stock (only READY reservation holders can issue)'}
+                  </div>
+                </div>
+              )}
+
+              <button type="submit" className="btn btn-success w-100 fw-semibold" disabled={issuing}>
                 {issuing ? 'Issuing...' : 'Issue Book'}
               </button>
-            </div>
-          </form>
+            </form>
+          </div>
         </div>
-      </div>
 
-      <div className="d-flex justify-content-between align-items-center mb-2">
-        <h2 className="h5 mb-0">Loans</h2>
-        <select
-          aria-label="Filter loans by status"
-          className="form-select w-auto"
-          value={statusFilter}
-          onChange={(e) => { setStatusFilter(e.target.value); setPage(0); }}
-        >
-          <option value="">All Statuses</option>
-          <option value="ACTIVE">ACTIVE</option>
-          <option value="PENDING">PENDING</option>
-          <option value="RETURNED">RETURNED</option>
-          <option value="FAILED">FAILED</option>
-        </select>
-      </div>
-
-      {loading ? (
-        <LoadingSpinner label="Loading loans..." />
-      ) : !loansPage || loansPage.content.length === 0 ? (
-        <EmptyState title="No loans match this filter" />
-      ) : (
-        <div className="card shadow-sm border-0">
-          <div className="table-responsive table-wrapper" tabIndex={0} role="region" aria-label="All loans table">
-            <table className="table table-hover align-middle mb-0">
-              <thead className="table-light">
-                <tr>
-                  <th>ID</th>
-                  <th>Member</th>
-                  <th>Book</th>
-                  <th>Due Date</th>
-                  <th>Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loansPage.content.map((loan) => (
-                  <tr key={loan.id}>
-                    <td>#{loan.id}</td>
-                    <td>{loan.memberName}<br /><small className="text-muted">{loan.memberEmail}</small></td>
-                    <td className="fw-medium">{loan.bookTitle}</td>
-                    <td>
-                      {loan.dueDate}
-                      {loan.overdue && <span className="badge bg-danger ms-2">OVERDUE</span>}
-                    </td>
-                    <td><StatusBadge status={loan.status} /></td>
-                    <td>
-                      {loan.status === 'ACTIVE' ? (
-                        <div className="d-flex flex-wrap gap-1">
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            disabled={actionLoanId === loan.id}
-                            onClick={() => handleReturn(loan.id)}
-                          >
-                            Return
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-outline-warning btn-sm"
-                            disabled={actionLoanId === loan.id}
-                            onClick={() => handleSimulateOverdue(loan.id)}
-                          >
-                            Mark 4d Overdue
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="text-muted small">Returned {loan.returnedAt || ''}</span>
-                      )}
-                    </td>
-                  </tr>
+        <div className="col-lg-8">
+          <div className="lms-card p-3 p-md-4">
+            <div className="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+              <h2 className="h5 fw-bold mb-0">Live Circulation Queue</h2>
+              <div className="d-flex flex-wrap gap-1">
+                {['ACTIVE', 'PENDING', 'RETURNED', ''].map((st) => (
+                  <button
+                    key={st || 'ALL'}
+                    type="button"
+                    className={`btn btn-sm lms-pill-btn ${statusFilter === st ? 'btn-primary' : 'btn-outline-secondary'}`}
+                    onClick={() => { setStatusFilter(st); setPage(0); }}
+                  >
+                    {st || 'All'}
+                  </button>
                 ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="p-3 pt-0">
-            <PaginationBar
-              page={loansPage.page}
-              totalPages={loansPage.totalPages}
-              totalElements={loansPage.totalElements}
-              onPageChange={setPage}
-            />
+              </div>
+            </div>
+
+            {loading && !loansPage ? (
+              <LoadingSpinner label="Loading loans..." />
+            ) : !loansPage || loansPage.content.length === 0 ? (
+              <EmptyState title="No loans match this filter" />
+            ) : (
+              <>
+                <div className="table-responsive table-wrapper" tabIndex={0} role="region" aria-label="All loans table">
+                  <table className="table table-hover align-middle mb-0">
+                    <thead>
+                      <tr>
+                        <th>Loan</th>
+                        <th>Member</th>
+                        <th>Book</th>
+                        <th>Due</th>
+                        <th>Status</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {loansPage.content.map((loan) => {
+                        const cd = getDueCountdown(loan.dueDate, loan.status);
+                        return (
+                          <tr key={loan.id}>
+                            <td>#{loan.id}</td>
+                            <td>
+                              <div className="fw-medium">{loan.memberName}</div>
+                              <small className="text-muted">{loan.memberEmail}</small>
+                            </td>
+                            <td className="fw-medium">{loan.bookTitle}</td>
+                            <td>
+                              <div>{loan.dueDate}</div>
+                              {cd && <span className={`badge bg-${cd.tone}`}>{cd.label}</span>}
+                            </td>
+                            <td><StatusBadge status={loan.status} /></td>
+                            <td>
+                              {loan.status === 'ACTIVE' ? (
+                                <div className="d-flex flex-wrap gap-1">
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary btn-sm"
+                                    disabled={actionLoanId === loan.id}
+                                    onClick={() => handleReturn(loan.id)}
+                                  >
+                                    Return
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-outline-warning btn-sm"
+                                    disabled={actionLoanId === loan.id}
+                                    onClick={() => handleSimulateOverdue(loan.id)}
+                                  >
+                                    Mark 4d Overdue
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-muted small">Returned {loan.returnedAt || ''}</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <PaginationBar
+                  page={loansPage.page}
+                  totalPages={loansPage.totalPages}
+                  totalElements={loansPage.totalElements}
+                  onPageChange={setPage}
+                />
+              </>
+            )}
           </div>
         </div>
-      )}
+      </div>
     </div>
   );
 }
