@@ -133,10 +133,9 @@ LibraryManagement/
 
 ### Start Everything in One Command
 ```powershell
-copy .env.example .env
 docker compose up --build
 ```
-*(On macOS/Linux, use `cp .env.example .env`.)*
+*(Works out of the box with local development defaults. To customize secrets or rules, copy `.env.example` to `.env`, replace the `<...>` placeholders, and update matching DB passwords in [infra/mysql/init.sql](infra/mysql/init.sql) before the first `docker compose up`.)*
 
 Wait ~30–60 seconds after containers start for all microservices to finish healthchecks and Eureka registration.
 
