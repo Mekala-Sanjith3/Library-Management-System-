@@ -1,4 +1,4 @@
-# Library Management System — Viva Preparation Guide
+# Library Management System - Viva Preparation Guide
 
 This document explains every microservice, request flow, security mechanism, resilience pattern, design decision, and 25 likely viva questions with concise, accurate answers.
 
@@ -67,7 +67,7 @@ This document explains every microservice, request flow, security mechanism, res
 ## 5. 25 Likely Viva Questions and Answers
 
 1. **Q: Why use microservices instead of a monolith here?**
-   **A:** Each domain (Auth, Books, Borrowing, Fines, Notifications) owns its own schema, scaling lifecycle, and failure boundary—for example, a notification outage doesn't stop book issues or returns.
+   **A:** Each domain (Auth, Books, Borrowing, Fines, Notifications) owns its own schema, scaling lifecycle, and failure boundary-for example, a notification outage doesn't stop book issues or returns.
 2. **Q: Why does every service have its own MySQL schema and user?**
    **A:** To enforce loose coupling and data ownership. No service can bypass another's business rules via direct SQL joins; all cross-service reads/writes go through REST APIs.
 3. **Q: How does the API Gateway discover services without hardcoded ports?**
@@ -89,7 +89,7 @@ This document explains every microservice, request flow, security mechanism, res
 11. **Q: What if `fine-service` or `auth-service` is down when issuing a book?**
     **A:** `RemoteServiceGateway` triggers the Resilience4j circuit breaker fallback and throws `503 DEPENDENCY_UNAVAILABLE`, refusing the loan so deactivated or fine-blocked members cannot borrow.
 12. **Q: What if `notification-service` is down during issue or return?**
-    **A:** `notificationService` circuit breaker fallback only logs a warning and returns normally—notifications never block loan issue or return.
+    **A:** `notificationService` circuit breaker fallback only logs a warning and returns normally-notifications never block loan issue or return.
 13. **Q: How does `notification-service` avoid duplicate notifications on retries?**
     **A:** Every notification includes a deterministic unique `event_key` (e.g., `loan-overdue-12`). `NotificationService.createIdempotent` returns the existing record if `event_key` already exists.
 14. **Q: How does `fine-service` avoid creating duplicate fines for the same late return?**
